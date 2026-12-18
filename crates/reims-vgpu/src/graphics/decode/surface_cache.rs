@@ -4117,6 +4117,11 @@ impl<P: Platform> SurfaceCaches<P> {
     /// made.
     pub(crate) fn fill_owed_after_restore(&mut self, device: &P::Device) -> RaiseResult<usize> {
         let blocks: Vec<u64> = self.owed.iter().copied().collect();
+        eprintln!(
+            "LOADDIAG: fill_owed_after_restore: {} owed blocks, attached={}",
+            blocks.len(),
+            self.by_block.values().filter(|c| c.pages.is_some()).count()
+        );
         let mut filled = 0;
         for block in blocks {
             if (self.by_block.get(&block)).is_none_or(|c| c.first_fill.is_none()) {
@@ -4128,6 +4133,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 filled += 1;
             }
         }
+        eprintln!("LOADDIAG: fill_owed_after_restore filled {filled}");
         Ok(filled)
     }
 
@@ -4570,6 +4576,21 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Marks a deferred cache (and optional shape) as populated after snapshot texture restore.
     pub(crate) fn mark_restored_texture(&mut self, block: u64, shape_id: Option<u64>) {
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static RESTORED: AtomicUsize = AtomicUsize::new(0);
+            let n = RESTORED.fetch_add(1, Ordering::Relaxed);
+            let owed = self.owed.blocks.contains(&block);
+            let (first, generation, owner) =
+                self.by_block.get(&block).map_or((None, None, None), |c| {
+                    (c.first_fill, c.generation, c.owner)
+                });
+            if n < 25 {
+                eprintln!(
+                    "LOADDIAG: mark_restored block={block:#x} shape={shape_id:?} owed={owed} first_fill={first:?} generation={generation:?} owner={owner:?}"
+                );
+            }
+        }
         if let Some(cache) = self.by_block.get_mut(&block) {
             cache.written = true;
             // The bytes just written are the pages' at the first fill's generation: hold that

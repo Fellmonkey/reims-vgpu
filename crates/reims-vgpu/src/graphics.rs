@@ -2291,6 +2291,21 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 return Err(Error::InvalidArgument);
             }
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
+            eprintln!(
+                "LOADDIAG: decoded; device_queues={} surface_pages={} records={} pool_pieces={} private_blocks={} textures={} caches={} presented={:?} video_sessions_in_records={}",
+                dev_snap.queues.len(),
+                snap.surface_pages.len(),
+                snap.live_records.len(),
+                snap.shared_pool.as_ref().map_or(0, |p| p.pieces.len()),
+                snap.private_blocks.blocks.len(),
+                snap.live_values.textures.len(),
+                snap.live_values.surface_caches.len(),
+                snap.presented_surfaces,
+                snap.live_records
+                    .iter()
+                    .filter(|r| r.msg_type == RGFX_CMD_VIDEO_SESSION_CREATE)
+                    .count(),
+            );
 
             // Keep device rings and VBLANK paused until full object table replay finishes.
             // Any error below returns without unquiescing so partial restores never report success.
@@ -2304,10 +2319,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             control
                 .private_blocks
                 .import_snapshot(&snap.private_blocks)?;
+            eprintln!("LOADDIAG: pool and private blocks imported");
 
             self.device
                 .import_snapshot(&dev_snap)
                 .map_err(|_| Error::InvalidArgument)?;
+            eprintln!("LOADDIAG: device snapshot imported");
             control
                 .decoder()
                 .set_managed_at_copy(dev_snap.driver_features & RGFX_FEATURE_MANAGED_AT_COPY != 0);
@@ -2327,12 +2344,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         .map_err(|_| Error::HostResources)?;
                 }
             }
+            eprintln!("LOADDIAG: surface pages replayed");
 
             let mut records = snap.live_records;
             records.sort_by_key(|r| r.seq);
             for rec in &records {
                 control.replay_record(rec)?;
             }
+            eprintln!("LOADDIAG: {} records replayed", records.len());
 
             let n_surface_pages = snap.surface_pages.len();
             let n_records = records.len();
@@ -2357,6 +2376,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 decoder
                     .import_live_values(&control.device, &snap.live_values)
                     .map_err(|_| Error::HostResources)?;
+                eprintln!("LOADDIAG: live values imported");
                 for qs in &dev_snap.queues {
                     let q = reims_vgpu_graphics::wire::RgfxQueueCreate::read_from_bytes(
                         &qs.create_bytes,
@@ -2392,6 +2412,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     let _ = presented.swap(iosurface_id, Some(shown));
                 }
             }
+            eprintln!("LOADDIAG: presented surfaces restored");
 
             log::info!(
                 target: "reims_vgpu::graphics",
@@ -3077,6 +3098,21 @@ impl<P: Platform> Presented<P> {
     /// display's view of it, let go of at the next refresh (`retired`).
     fn swap(&self, id: u32, texture: Option<ShownTexture<P>>) -> Option<Arc<DisplayHold>> {
         let previous = self.surface_id.swap(id, Ordering::AcqRel);
+        if previous != id {
+            use std::sync::atomic::AtomicUsize;
+            static SWAPS: AtomicUsize = AtomicUsize::new(0);
+            let n = SWAPS.fetch_add(1, Ordering::Relaxed);
+            if n < 60 {
+                eprintln!(
+                    "LOADDIAG: display swap #{n}: {previous:#x} -> {id:#x} ({})",
+                    if texture.is_some() {
+                        "surface"
+                    } else {
+                        "scanout"
+                    }
+                );
+            }
+        }
         // A guest that draws into a few IOSurfaces in turn (WindowServer's three) changes the
         // surface shown at every present, so each change is a debug line of its own target, which
         // a run that counts the display's flips names (`reims_vgpu::graphics::shown=debug`); only
