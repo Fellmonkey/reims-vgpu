@@ -166,11 +166,12 @@ impl BlockSource for RtBlocks {
 
     /// rt's identity (`Device::replay_identity`: its build, the GPU and the driver), then this
     /// library's commit, as a snapshot holds more than rt's blocks; refused on a device rt takes no
-    /// block again on (`Device::buffer_device_address_capture_replay`), and off Linux, where no VM
-    /// is suspended.
+    /// block again on (`Device::buffer_device_address_capture_replay`). Upstream refuses off
+    /// Linux too, where no VM is suspended; this fork allows a Windows host, whose WHPX
+    /// migration carries the same device state.
     fn replay_identity(&self) -> Result<ReplayIdentity, String> {
         let (rt, facts) = (self.device.rt(), self.device.facts());
-        if !rt.buffer_device_address_capture_replay() || !cfg!(target_os = "linux") {
+        if !rt.buffer_device_address_capture_replay() {
             return Err(no_replay(&facts.name));
         }
         let build = reims_vgpu_vulkan::stamp::commit();
